@@ -286,6 +286,11 @@ import { SITE } from '../data/site';
     font-weight: 700;
   }
 
+  :global(.cart-item__qty button:disabled) {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
   :global(.cart-item__qty span) {
     min-width: 22px;
     text-align: center;

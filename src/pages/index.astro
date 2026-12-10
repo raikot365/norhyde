@@ -16,6 +16,7 @@ const clientCatalogPayload = {
   site: {
     brandName: SITE.brandName,
     whatsappNumber: SITE.whatsappNumber.replace(/\D/g, ''),
+    stockEndpointUrl: SITE.stockEndpointUrl,
     logoPath: SITE.logoPath,
     formats: SITE.formats,
     combos: SITE.combos,
@@ -115,12 +116,23 @@ const clientCatalogPayload = {
       site: {
         brandName: string;
         whatsappNumber: string;
+        stockEndpointUrl: string;
         logoPath: string;
         formats: Record<'botella' | 'botellita', FormatMeta>;
         combos: ComboMeta[];
       };
       lines: LineItem[];
       products: ProductItem[];
+    }
+
+    interface StockRow {
+      id: string;
+      nombre: string;
+      linea: string;
+      botella: number;
+      botellita: number;
+      nota: string;
+      servido: string;
     }
 
     interface CartEntry {
@@ -231,6 +243,90 @@ const clientCatalogPayload = {
         if (priceEl) {
           priceEl.textContent = formatARS(payload.site.formats[format].price);
         }
+
+        syncCardStockUI(card);
+      };
+
+      // =====================================================
+      // STOCK EN VIVO (GOOGLE SHEETS / APPS SCRIPT)
+      // =====================================================
+      let stockEnabled = false;
+      const stockMap = new Map<string, { botella: number; botellita: number }>();
+
+      const toSlug = (value: string) =>
+        value
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+
+      const getAvailableStock = (
+        productId: string,
+        format: 'botella' | 'botellita'
+      ): number | null => {
+        if (!stockEnabled) return null;
+        const entry = stockMap.get(productId);
+        return entry ? entry[format] : 0;
+      };
+
+      const getCartQty = (productId: string, format: 'botella' | 'botellita'): number => {
+        const found = cart.find(
+          (item) => item.productId === productId && item.format === format
+        );
+        return found ? found.qty : 0;
+      };
+
+      const getRemainingAddable = (
+        productId: string,
+        format: 'botella' | 'botellita'
+      ): number | null => {
+        const available = getAvailableStock(productId, format);
+        if (available === null) return null;
+        return Math.max(0, available - getCartQty(productId, format));
+      };
+
+      const syncCardStockUI = (card: HTMLElement) => {
+        if (!stockEnabled) return;
+        const productId = card.dataset.productId || '';
+        const format = (card.dataset.activeFormat as 'botella' | 'botellita') || 'botella';
+        const available = getAvailableStock(productId, format) ?? 0;
+        const inCart = getCartQty(productId, format);
+
+        const stockBadge = card.querySelector<HTMLElement>('[data-card-stock]');
+        if (stockBadge) {
+          stockBadge.removeAttribute('hidden');
+          stockBadge.classList.remove(
+            'product-card__stock--ok',
+            'product-card__stock--low',
+            'product-card__stock--out'
+          );
+          if (available <= 0) {
+            stockBadge.classList.add('product-card__stock--out');
+            stockBadge.textContent = 'Sin stock';
+          } else if (available <= 2) {
+            stockBadge.classList.add('product-card__stock--low');
+            stockBadge.textContent =
+              available === 1 ? 'Última unidad' : `Últimas ${available} unidades`;
+          } else {
+            stockBadge.classList.add('product-card__stock--ok');
+            stockBadge.textContent = `Disponible (${available})`;
+          }
+        }
+
+        const addBtn = card.querySelector<HTMLButtonElement>('[data-add-cart]');
+        if (addBtn) {
+          if (available <= 0) {
+            addBtn.disabled = true;
+            addBtn.textContent = 'Sin stock';
+          } else if (inCart >= available) {
+            addBtn.disabled = true;
+            addBtn.textContent = 'Tope en carrito';
+          } else {
+            addBtn.disabled = false;
+            addBtn.textContent = '+ Agregar';
+          }
+        }
       };
 
       // =====================================================
@@ -242,6 +338,7 @@ const clientCatalogPayload = {
       const resetFiltersBtn = document.getElementById('reset-filters-btn');
       const emptyResetBtn = document.getElementById('empty-reset-btn');
       const emptyStateEl = document.getElementById('catalog-empty-state');
+      const inStockFilterBtn = document.getElementById('in-stock-filter-btn');
 
       const formatFilterBtns = Array.from(
         document.querySelectorAll<HTMLButtonElement>('[data-format-filter]')
@@ -253,7 +350,7 @@ const clientCatalogPayload = {
       const productCards = Array.from(document.querySelectorAll<HTMLElement>('.product-card'));
 
       let activeSearch = '';
-      let activeFormatFilter: 'all' | 'botella' | 'botellita' | 'with-photo' = 'all';
+      let activeFormatFilter: 'all' | 'botella' | 'botellita' | 'with-photo' | 'in-stock' = 'all';
       let activeLineFilter = 'all';
 
       const applyFilters = () => {
@@ -270,6 +367,7 @@ const clientCatalogPayload = {
         }
 
         productCards.forEach((card) => {
+          const productId = card.dataset.productId || '';
           const lineId = card.dataset.lineId || '';
           const searchBlob = normalizeText(card.dataset.search || '');
           const hasBotella = card.dataset.hasBotella === 'true';
@@ -287,6 +385,9 @@ const clientCatalogPayload = {
             if (matchesFormat) setCardFormat(card, 'botellita');
           } else if (activeFormatFilter === 'with-photo') {
             matchesFormat = hasBotella || hasBotellita;
+          } else if (activeFormatFilter === 'in-stock') {
+            const stockEntry = stockMap.get(productId);
+            matchesFormat = Boolean(stockEntry && (stockEntry.botella > 0 || stockEntry.botellita > 0));
           }
 
           const shouldShow = matchesLine && matchesSearch && matchesFormat;
@@ -671,6 +772,10 @@ const clientCatalogPayload = {
           plusBtn.type = 'button';
           plusBtn.textContent = '+';
           plusBtn.setAttribute('aria-label', `Sumar ${product.name}`);
+          const availableForEntry = getAvailableStock(entry.productId, entry.format);
+          if (availableForEntry !== null && entry.qty >= availableForEntry) {
+            plusBtn.disabled = true;
+          }
           plusBtn.addEventListener('click', () => {
             updateCartQty(entry.productId, entry.format, 1);
           });
@@ -689,23 +794,40 @@ const clientCatalogPayload = {
           li.append(thumbWrap, info, controls);
           cartItemsListEl.appendChild(li);
         });
+
+        if (stockEnabled) {
+          productCards.forEach(syncCardStockUI);
+        }
       };
 
       const addToCart = (productId: string, format: 'botella' | 'botellita', qty = 1) => {
         const product = productMap.get(productId);
         if (!product) return;
+
+        let qtyToAdd = qty;
+        const remaining = getRemainingAddable(productId, format);
+        if (remaining !== null) {
+          if (remaining <= 0) {
+            showToast(
+              `Sin más stock de ${product.name} (${payload.site.formats[format].shortLabel})`
+            );
+            return;
+          }
+          qtyToAdd = Math.min(qty, remaining);
+        }
+
         const existing = cart.find(
           (item) => item.productId === productId && item.format === format
         );
         if (existing) {
-          existing.qty += qty;
+          existing.qty += qtyToAdd;
         } else {
-          cart.push({ productId, format, qty });
+          cart.push({ productId, format, qty: qtyToAdd });
         }
         saveCart();
         renderCart();
         showToast(
-          `Agregado: ${product.name} (${payload.site.formats[format].shortLabel} x${qty})`
+          `Agregado: ${product.name} (${payload.site.formats[format].shortLabel} x${qtyToAdd})`
         );
       };
 
@@ -718,6 +840,15 @@ const clientCatalogPayload = {
           (item) => item.productId === productId && item.format === format
         );
         if (idx === -1) return;
+
+        if (delta > 0) {
+          const available = getAvailableStock(productId, format);
+          if (available !== null && cart[idx].qty + delta > available) {
+            showToast(`Stock máximo disponible: ${available}`);
+            return;
+          }
+        }
+
         cart[idx].qty += delta;
         if (cart[idx].qty <= 0) {
           cart.splice(idx, 1);
@@ -815,6 +946,7 @@ const clientCatalogPayload = {
       const modalLineBadge = document.getElementById('modal-line-badge');
       const modalTitle = document.getElementById('modal-product-title');
       const modalUnitPrice = document.getElementById('modal-unit-price');
+      const modalStockStatus = document.getElementById('modal-stock-status');
       const modalDesc = document.getElementById('modal-product-desc');
       const modalServing = document.getElementById('modal-serving-text');
       const modalImg = document.getElementById('modal-product-img') as HTMLImageElement | null;
@@ -823,13 +955,19 @@ const clientCatalogPayload = {
       const modalFormatBtns = Array.from(
         document.querySelectorAll<HTMLButtonElement>('[data-modal-format]')
       );
-      const modalQtyMinus = document.getElementById('modal-qty-minus');
-      const modalQtyPlus = document.getElementById('modal-qty-plus');
+      const modalQtyMinus = document.getElementById('modal-qty-minus') as HTMLButtonElement | null;
+      const modalQtyPlus = document.getElementById('modal-qty-plus') as HTMLButtonElement | null;
       const modalQtyValue = document.getElementById('modal-qty-value');
-      const modalAddBtn = document.getElementById('modal-add-to-cart');
+      const modalAddBtn = document.getElementById('modal-add-to-cart') as HTMLButtonElement | null;
       const modalWhatsappLink = document.getElementById(
         'modal-whatsapp-link'
       ) as HTMLAnchorElement | null;
+
+      modalImg?.addEventListener('error', () => {
+        if (!modalImg) return;
+        modalImg.setAttribute('hidden', '');
+        modalPlaceholder?.removeAttribute('hidden');
+      });
 
       let modalProductId: string | null = null;
       let modalFormat: 'botella' | 'botellita' = 'botella';
@@ -862,6 +1000,64 @@ const clientCatalogPayload = {
         if (modalUnitPrice) {
           modalUnitPrice.textContent = formatARS(payload.site.formats[modalFormat].price);
         }
+
+        const available = getAvailableStock(product.id, modalFormat);
+        const remaining = getRemainingAddable(product.id, modalFormat);
+
+        if (modalStockStatus) {
+          if (available === null) {
+            modalStockStatus.setAttribute('hidden', '');
+          } else {
+            modalStockStatus.removeAttribute('hidden');
+            modalStockStatus.classList.remove(
+              'modal-stock-status--ok',
+              'modal-stock-status--low',
+              'modal-stock-status--out'
+            );
+            if (available <= 0) {
+              modalStockStatus.classList.add('modal-stock-status--out');
+              modalStockStatus.textContent = 'Sin stock en este formato';
+            } else if (available <= 2) {
+              modalStockStatus.classList.add('modal-stock-status--low');
+              modalStockStatus.textContent =
+                available === 1
+                  ? 'Última unidad disponible'
+                  : `Últimas ${available} unidades disponibles`;
+            } else {
+              modalStockStatus.classList.add('modal-stock-status--ok');
+              modalStockStatus.textContent = `Disponible: ${available} unidades`;
+            }
+          }
+        }
+
+        if (remaining !== null) {
+          if (remaining <= 0) {
+            modalQty = 1;
+            if (modalQtyMinus) modalQtyMinus.disabled = true;
+            if (modalQtyPlus) modalQtyPlus.disabled = true;
+            if (modalAddBtn) {
+              modalAddBtn.disabled = true;
+              modalAddBtn.textContent = available === 0 ? 'Sin stock' : 'Máximo en carrito';
+            }
+          } else {
+            modalQty = Math.min(modalQty, remaining);
+            if (modalQtyMinus) modalQtyMinus.disabled = modalQty <= 1;
+            if (modalQtyPlus) modalQtyPlus.disabled = modalQty >= remaining;
+            if (modalAddBtn) {
+              modalAddBtn.disabled = false;
+              modalAddBtn.textContent = 'Agregar al pedido';
+            }
+          }
+        } else {
+          if (modalQtyMinus) modalQtyMinus.disabled = modalQty <= 1;
+          if (modalQtyPlus) modalQtyPlus.disabled = modalQty >= 99;
+          if (modalAddBtn) {
+            modalAddBtn.disabled = false;
+            modalAddBtn.textContent = 'Agregar al pedido';
+          }
+        }
+
+        if (modalQtyValue) modalQtyValue.textContent = String(modalQty);
 
         if (modalWhatsappLink) {
           const fmt = payload.site.formats[modalFormat];
@@ -923,7 +1119,11 @@ const clientCatalogPayload = {
       });
 
       modalQtyPlus?.addEventListener('click', () => {
-        if (modalQty < 99) {
+        const remaining = modalProductId
+          ? getRemainingAddable(modalProductId, modalFormat)
+          : null;
+        const maxAllowed = remaining !== null ? Math.max(1, remaining) : 99;
+        if (modalQty < maxAllowed) {
           modalQty += 1;
           syncModalView();
         }
@@ -986,9 +1186,273 @@ const clientCatalogPayload = {
         }
       });
 
+      // =====================================================
+      // CARGA DE STOCK EN VIVO + CREACIÓN AUTOMÁTICA DE SABORES NUEVOS
+      // =====================================================
+      const parseCsvLine = (line: string): string[] => {
+        const result: string[] = [];
+        let current = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQuotes && line[i + 1] === '"') {
+              current += '"';
+              i += 1;
+            } else {
+              inQuotes = !inQuotes;
+            }
+          } else if (ch === ',' && !inQuotes) {
+            result.push(current.trim());
+            current = '';
+          } else {
+            current += ch;
+          }
+        }
+        result.push(current.trim());
+        return result;
+      };
+
+      const parseStockCsv = (text: string): StockRow[] => {
+        const clean = text.replace(/^\uFEFF/, '');
+        const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        if (lines.length <= 1) return [];
+        const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+        const idx = {
+          id: headers.indexOf('id'),
+          nombre: headers.indexOf('nombre'),
+          linea: headers.indexOf('linea'),
+          botella: headers.indexOf('botella'),
+          botellita: headers.indexOf('botellita'),
+          nota: headers.indexOf('nota'),
+          servido: headers.indexOf('servido'),
+        };
+        const rows: StockRow[] = [];
+        for (let i = 1; i < lines.length; i += 1) {
+          const cols = parseCsvLine(lines[i]);
+          const nombre = idx.nombre >= 0 ? cols[idx.nombre] || '' : '';
+          const rawId = idx.id >= 0 ? cols[idx.id] || '' : '';
+          const id = toSlug(rawId || nombre);
+          if (!id) continue;
+          rows.push({
+            id,
+            nombre: nombre || id,
+            linea: idx.linea >= 0 ? toSlug(cols[idx.linea] || '') : '',
+            botella: Math.max(0, Number.parseInt(idx.botella >= 0 ? cols[idx.botella] : '0', 10) || 0),
+            botellita: Math.max(
+              0,
+              Number.parseInt(idx.botellita >= 0 ? cols[idx.botellita] : '0', 10) || 0
+            ),
+            nota: idx.nota >= 0 ? cols[idx.nota] || '' : '',
+            servido: idx.servido >= 0 ? cols[idx.servido] || '' : '',
+          });
+        }
+        return rows;
+      };
+
+      const createDynamicProductCard = (row: StockRow) => {
+        const templateCard = productCards[0];
+        if (!templateCard) return;
+
+        const targetLineId = lineMap.has(row.linea) ? row.linea : 'frutas-de-estacion';
+        const targetLine = lineMap.get(targetLineId);
+        const lineBlock = document.querySelector<HTMLElement>(
+          `[data-line-group="${targetLineId}"]`
+        );
+        const grid = lineBlock?.querySelector('.products-grid');
+        if (!grid) return;
+
+        const shortNote =
+          row.nota || 'Licor artesanal elaborado en pequeños lotes con ingredientes de Misiones.';
+        const servingSuggestion =
+          row.servido || 'Servir bien frío solo, con hielo o como aperitivo artesanal.';
+        const botellaPath = `/assets/botellas/${row.id}.jpg`;
+        const botellitaPath = `/assets/botellitas/${row.id}.jpg`;
+        const defaultFormat: 'botella' | 'botellita' =
+          row.botella === 0 && row.botellita > 0 ? 'botellita' : 'botella';
+
+        const newProduct: ProductItem = {
+          id: row.id,
+          name: row.nombre,
+          lineId: targetLineId,
+          shortNote,
+          description: shortNote,
+          servingSuggestion,
+          images: {
+            botella: botellaPath,
+            botellita: botellitaPath,
+          },
+          defaultFormat,
+        };
+
+        productMap.set(newProduct.id, newProduct);
+        payload.products.push(newProduct);
+
+        const card = templateCard.cloneNode(true) as HTMLElement;
+        card.removeAttribute('hidden');
+        card.dataset.productId = newProduct.id;
+        card.dataset.lineId = targetLineId;
+        card.dataset.name = newProduct.name.toLowerCase();
+        card.dataset.search = `${newProduct.name} ${targetLine?.name ?? ''} ${shortNote}`.toLowerCase();
+        card.dataset.hasBotella = 'true';
+        card.dataset.hasBotellita = 'true';
+        card.dataset.imgBotella = botellaPath;
+        card.dataset.imgBotellita = botellitaPath;
+        card.dataset.activeFormat = defaultFormat;
+
+        const titleEl = card.querySelector('.product-card__title');
+        if (titleEl) titleEl.textContent = newProduct.name;
+        const noteEl = card.querySelector('.product-card__note');
+        if (noteEl) noteEl.textContent = shortNote;
+        const placeholderFlavorEl = card.querySelector('.bottle-placeholder__flavor');
+        if (placeholderFlavorEl) placeholderFlavorEl.textContent = newProduct.name;
+
+        const openBtn = card.querySelector<HTMLElement>('[data-open-modal]');
+        if (openBtn) openBtn.dataset.openModal = newProduct.id;
+        const addBtn = card.querySelector<HTMLElement>('[data-add-cart]');
+        if (addBtn) addBtn.dataset.addCart = newProduct.id;
+
+        const mediaBox = card.querySelector('.product-card__media');
+        if (mediaBox) {
+          let imgEl = mediaBox.querySelector<HTMLImageElement>('.product-card__img');
+          const placeholderEl = mediaBox.querySelector<HTMLElement>('.product-card__placeholder');
+          if (!imgEl) {
+            imgEl = document.createElement('img');
+            imgEl.className = 'bottle-photo product-card__img';
+            imgEl.loading = 'lazy';
+            mediaBox.prepend(imgEl);
+          }
+          imgEl.alt = `Licor artesanal Norhydé de ${newProduct.name}`;
+          imgEl.addEventListener('error', () => {
+            const failedFmt = (card.dataset.activeFormat as 'botella' | 'botellita') || 'botella';
+            if (failedFmt === 'botella') {
+              card.dataset.imgBotella = '';
+              card.dataset.hasBotella = 'false';
+              newProduct.images.botella = null;
+            } else {
+              card.dataset.imgBotellita = '';
+              card.dataset.hasBotellita = 'false';
+              newProduct.images.botellita = null;
+            }
+            if (imgEl) imgEl.hidden = true;
+            placeholderEl?.removeAttribute('hidden');
+          });
+        }
+
+        grid.appendChild(card);
+        productCards.push(card);
+        setCardFormat(card, defaultFormat);
+
+        // Actualizar contadores de línea y filtro global
+        const newLineCount = grid.querySelectorAll('.product-card').length;
+        const lineCountEl = lineBlock?.querySelector('.line-banner__count');
+        if (lineCountEl) {
+          lineCountEl.textContent = `${newLineCount} ${newLineCount === 1 ? 'sabor' : 'sabores'}`;
+        }
+        const linePillCount = document.querySelector(
+          `[data-line-filter="${targetLineId}"] span`
+        );
+        if (linePillCount) linePillCount.textContent = `(${newLineCount})`;
+        const allPillCount = document.querySelector('[data-line-filter="all"] span');
+        if (allPillCount) allPillCount.textContent = `(${payload.products.length})`;
+      };
+
+      const clampCartToStock = () => {
+        if (!stockEnabled) return;
+        let changed = false;
+        cart = cart
+          .map((item) => {
+            const available = getAvailableStock(item.productId, item.format) ?? 0;
+            if (item.qty > available) {
+              changed = true;
+              return { ...item, qty: available };
+            }
+            return item;
+          })
+          .filter((item) => item.qty > 0);
+        if (changed) saveCart();
+      };
+
+      const loadLiveStock = async () => {
+        const endpoint = (payload.site.stockEndpointUrl || '').trim();
+        if (!endpoint) return;
+
+        try {
+          const separator = endpoint.includes('?') ? '&' : '?';
+          const res = await fetch(`${endpoint}${separator}_t=${Date.now()}`, {
+            cache: 'no-store',
+          });
+          if (!res.ok) return;
+
+          const contentType = res.headers.get('content-type') || '';
+          const rawText = await res.text();
+          let rows: StockRow[] = [];
+
+          if (contentType.includes('application/json') || rawText.trim().startsWith('{')) {
+            const parsed = JSON.parse(rawText);
+            const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+            rows = list
+              .map((r: Record<string, unknown>) => {
+                const nombre = String(r.nombre || r.name || '').trim();
+                const id = toSlug(String(r.id || nombre));
+                if (!id) return null;
+                return {
+                  id,
+                  nombre: nombre || id,
+                  linea: toSlug(String(r.linea || r.lineId || '')),
+                  botella: Math.max(0, Number(r.botella ?? 0) || 0),
+                  botellita: Math.max(0, Number(r.botellita ?? 0) || 0),
+                  nota: String(r.nota || '').trim(),
+                  servido: String(r.servido || '').trim(),
+                };
+              })
+              .filter(Boolean) as StockRow[];
+          } else {
+            rows = parseStockCsv(rawText);
+          }
+
+          if (rows.length === 0) return;
+
+          rows.forEach((row) => {
+            stockMap.set(row.id, { botella: row.botella, botellita: row.botellita });
+            if (!productMap.has(row.id)) {
+              createDynamicProductCard(row);
+            }
+          });
+
+          stockEnabled = true;
+          inStockFilterBtn?.removeAttribute('hidden');
+
+          // Si el formato inicial de una tarjeta está en 0 pero el otro formato tiene stock, mostrar el disponible
+          productCards.forEach((card) => {
+            const id = card.dataset.productId || '';
+            const st = stockMap.get(id);
+            const activeFmt = (card.dataset.activeFormat as 'botella' | 'botellita') || 'botella';
+            if (st) {
+              if (activeFmt === 'botella' && st.botella === 0 && st.botellita > 0) {
+                setCardFormat(card, 'botellita');
+              } else if (activeFmt === 'botellita' && st.botellita === 0 && st.botella > 0) {
+                setCardFormat(card, 'botella');
+              } else {
+                syncCardStockUI(card);
+              }
+            } else {
+              syncCardStockUI(card);
+            }
+          });
+
+          clampCartToStock();
+          renderCart();
+          applyFilters();
+        } catch {
+          // Si Google Sheets no responde, se mantiene el modo consulta libre sin romper el catálogo
+        }
+      };
+
       // Render inicial
       renderCart();
       applyFilters();
+      loadLiveStock();
     }
   </script>
 </Layout>

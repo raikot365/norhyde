@@ -53,6 +53,7 @@ import { SITE, formatARS } from '../data/site';
             {formatARS(SITE.formats.botella.price)}
           </span>
         </div>
+        <span id="modal-stock-status" class="modal-stock-status" hidden></span>
         <p id="modal-product-desc" class="modal-desc"></p>
 
         <div class="modal-serving-box">
@@ -225,6 +226,46 @@ import { SITE, formatARS } from '../data/site';
     font-size: 1.45rem;
     font-weight: 700;
     color: var(--terracotta-dark);
+  }
+
+  .modal-stock-status {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 0.45rem;
+    padding: 0.22rem 0.68rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .modal-stock-status[hidden] {
+    display: none;
+  }
+
+  .modal-stock-status--ok {
+    background: #E8F5EC;
+    color: #1F6F3F;
+    border: 1px solid #B5DFC4;
+  }
+
+  .modal-stock-status--low {
+    background: #FEF3DC;
+    color: #9A5B06;
+    border: 1px solid #F3CE85;
+  }
+
+  .modal-stock-status--out {
+    background: #F4E6DF;
+    color: var(--brown-muted);
+    border: 1px solid var(--border-warm);
+  }
+
+  .modal-actions button:disabled,
+  .qty-stepper button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
   }
 
   .wa-icon {

@@ -10,14 +10,21 @@ dist/
 .env.*
 !.env.example
 
+# Editores y asistentes de IA
+.claude/
+CLAUDE.local.md
+.vscode/
+.idea/
+.cursor/
+.gemini/
+*.swp
+*.swo
+
 # Sistema operativo y logs
 .DS_Store
 Thumbs.db
+desktop.ini
 *.log
+npm-debug.log*
 
-
-# Sistema operativo y logs
-.DS_Store
-Thumbs.db
-*.log
-
+docs/*
