@@ -40,7 +40,7 @@ export const SITE = {
   locationNote: 'Elaboración artesanal en Misiones · Envíos a todo el país a coordinar.',
   stockNotice:
     'Elaboración artesanal con insumos estacionales · Consultar stock disponible según temporada.',
-  stockEndpointUrl: 'https://script.google.com/macros/s/AKfycbxnhz93kpkbHoLt8-_vMbbaKn7WeihOkgMNXcpoG5c6DodOJAZKAdwYciTpun29P3f5/exec',
+  stockEndpointUrl: 'https://script.google.com/macros/s/AKfycbyrFfLSuLvQixAEoXQIy8_fH8NBpgK39FpeMc8zzt0nkg1zLvpnD0_-T1c6OQWCLOhI/exec',
   logoPath: '/assets/logo-norhyde.jpeg',
   formats: {
     botella: {
